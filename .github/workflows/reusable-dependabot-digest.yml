@@ -63,7 +63,6 @@ jobs:
           REPO_NAME="${REPO#*/}"
           DATE_ISO=$(date -u +%Y-%m-%d)
 
-          # Fetch open PRs. Self-healing on failure — never raise a workflow failure.
           set +e
           PRS=$(gh api "repos/${REPO}/pulls?state=open&per_page=100" 2>&1); RC=$?
           set -e
@@ -73,17 +72,15 @@ jobs:
             exit 0
           fi
 
-          # Filter to dependabot[bot] PRs created in the last 24h.
-          CUTOFF=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          CUTOFF=$(date -u -d '8 days ago' +%Y-%m-%dT%H:%M:%SZ)
           MATCHES=$(echo "$PRS" | jq -c --arg cutoff "$CUTOFF" \
             '[ .[] | select(.user.login == "dependabot[bot]" and .created_at >= $cutoff) ]')
           COUNT=$(echo "$MATCHES" | jq 'length')
           if [ "$COUNT" -eq 0 ]; then
-            echo "No new Dependabot PRs in the last 24h — nothing to send."
+            echo "No new Dependabot PRs in the last 8 days — nothing to send."
             exit 0
           fi
 
-          # Resolve per-PR CI status via the named PR-CI workflow conclusion.
           status_for() {
             local sha="$1" conclusion
             conclusion=$(gh api \
@@ -97,8 +94,7 @@ jobs:
             esac
           }
 
-          # Build bullets, one per PR: status emoji, number, then title. No URLs —
-          # bare links spawn noisy auto-embeds in Discord.
+          # No URLs: bare links spawn noisy auto-embeds in Discord.
           BULLETS=""
           while IFS=$'\t' read -r NUM TITLE HEAD_SHA; do
             STATUS=$(status_for "$HEAD_SHA")
@@ -106,13 +102,11 @@ jobs:
             BULLETS=${BULLETS:+$BULLETS$'\n'}$LINE
           done < <(echo "$MATCHES" | jq -r '.[] | [.number, .title, .head.sha] | @tsv')
 
-          # Substitute placeholders in the template.
           PROMPT="${PROMPT_TEMPLATE//\{repo\}/$REPO_NAME}"
           PROMPT="${PROMPT//\{count\}/$COUNT}"
           PROMPT="${PROMPT//\{date\}/$DATE_ISO}"
           PROMPT="${PROMPT//\{bullets\}/$BULLETS}"
 
-          # Compose payload and POST to OpenClaw hook. Self-healing on non-2xx.
           PAYLOAD=$(jq -n --arg msg "$PROMPT" \
             '{message: $msg, name: "📦 Dependabot Digest", model: "anthropic/claude-haiku-4-5", deliver: true, channel: "discord", to: "channel:1474759623209783327"}')
 
