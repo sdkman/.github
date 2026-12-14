@@ -1,0 +1,71 @@
+name: cli-publish
+description: Publish a CLI beta or promote it to stable, writing Mongo and then State (sdkcli and sdkrs only).
+
+inputs:
+  command:
+    description: One of plan-promote, beta or promote.
+    required: true
+  candidate:
+    description: The candidate to act on, sdkcli or sdkrs.
+    required: true
+  version:
+    description: Bare X.Y.Z version. Required by beta and promote. Optional for plan-promote, which defaults to latest.
+    required: false
+    default: ""
+  rows:
+    description: For beta, one PLATFORM=URL per line, naming each platform of the candidate once with an https URL.
+    required: false
+    default: ""
+  expected-stable:
+    description: For promote, the stable version State must still hold at the reference platform, or none when it must be absent.
+    required: false
+    default: ""
+  password:
+    description: The State password of the candidate's login. Required by beta and promote.
+    required: false
+    default: ""
+  mongo-url:
+    description: The Mongo shell address host:port/database. Required by beta and promote.
+    required: false
+    default: ""
+  mongo-username:
+    description: The Mongo user. Required by beta and promote.
+    required: false
+    default: ""
+  mongo-password:
+    description: The Mongo password. Required by beta and promote.
+    required: false
+    default: ""
+  state-url:
+    description: Leave empty for https://state.sdkman.io. Only an http://localhost or http://127.0.0.1 address is accepted, for the action's own tests.
+    required: false
+    default: ""
+
+outputs:
+  target:
+    description: The version plan-promote resolved, the given version or latest.
+    value: ${{ steps.run.outputs.target }}
+  stable:
+    description: The stable version plan-promote read at the reference platform, or none.
+    value: ${{ steps.run.outputs.stable }}
+  kind:
+    description: The promote plan-promote worked out, forward, no-op or rollback.
+    value: ${{ steps.run.outputs.kind }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        CLI_PUBLISH_COMMAND: ${{ inputs.command }}
+        CLI_PUBLISH_CANDIDATE: ${{ inputs.candidate }}
+        CLI_PUBLISH_VERSION: ${{ inputs.version }}
+        CLI_PUBLISH_ROWS: ${{ inputs.rows }}
+        CLI_PUBLISH_EXPECTED_STABLE: ${{ inputs.expected-stable }}
+        CLI_PUBLISH_PASSWORD: ${{ inputs.password }}
+        CLI_PUBLISH_MONGO_URL: ${{ inputs.mongo-url }}
+        CLI_PUBLISH_MONGO_USERNAME: ${{ inputs.mongo-username }}
+        CLI_PUBLISH_MONGO_PASSWORD: ${{ inputs.mongo-password }}
+        CLI_PUBLISH_STATE_URL: ${{ inputs.state-url }}
+      run: bash "$GITHUB_ACTION_PATH/cli-publish.sh"
