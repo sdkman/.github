@@ -171,6 +171,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._reply(404)
         if path != "/login" and not self._authorised():
             return self._reply(401)
+        if self.headers.get("Content-Type") != "application/json":
+            return self._reply(415)
         payload = _json_object(raw)
         if payload is None:
             return self._reply(400)

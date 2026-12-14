@@ -18,10 +18,12 @@ class StubStateTest(unittest.TestCase):
         self.state = StubState(PASSWORD).start()
         self.addCleanup(self.state.stop)
 
-    def call_raw(self, method, path, body=None, token=None, netloc=None):
+    def call_raw(self, method, path, body=None, token=None, netloc=None, content_type="application/json"):
         headers = {}
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
+        if body is not None and content_type is not None:
+            headers["Content-Type"] = content_type
         payload = body if isinstance(body, str) or body is None else json.dumps(body)
         connection = http.client.HTTPConnection(netloc or urlsplit(self.state.url).netloc)
         try:
@@ -76,6 +78,13 @@ class StubStateTest(unittest.TestCase):
     def test_login_with_a_wrong_password_or_another_email_answers_401(self):
         self.assertEqual(self.login(password="wrong")[0], 401)
         self.assertEqual(self.login(email="someone@sdkman.io")[0], 401)
+        self.assertEqual(self.state.tokens, set())
+
+    def test_login_without_a_json_content_type_answers_415(self):
+        login = {"email": "sdkrs@sdkman.io", "password": PASSWORD}
+        for content_type in (None, "application/x-www-form-urlencoded"):
+            with self.subTest(content_type=content_type):
+                self.assertEqual(self.call_raw("POST", "/login", login, content_type=content_type)[0], 415)
         self.assertEqual(self.state.tokens, set())
 
     def test_post_version_answers_204_and_both_reads_return_the_row(self):
