@@ -1,0 +1,13 @@
+name: cli-publish
+
+on:
+  pull_request:
+
+jobs:
+  test:
+    name: "Unit tests"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the cli-publish tests
+        run: python3 -m unittest discover -s actions/cli-publish/tests -v
