@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from harness import PASSWORD
 from stub_state import StubState
 
-PASSWORD = "stub-password"
 STUB_SCRIPT = Path(__file__).with_name("stub_state.py")
 
 

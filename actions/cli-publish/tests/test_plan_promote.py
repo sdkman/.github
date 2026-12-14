@@ -1,14 +1,7 @@
 import unittest
 
-from harness import run_cli_publish
+from harness import PASSWORD, PLATFORMS, REFERENCE, run_cli_publish
 from stub_state import StubState
-
-PASSWORD = "stub-password"
-PLATFORMS = {
-    "sdkcli": ["UNIVERSAL"],
-    "sdkrs": ["LINUX_X32", "LINUX_ARM64", "MAC_X64", "MAC_ARM64", "WINDOWS_X64", "LINUX_X64"],
-}
-REFERENCE = {"sdkcli": "UNIVERSAL", "sdkrs": "LINUX_X64"}
 
 
 class PlanPromoteTest(unittest.TestCase):
