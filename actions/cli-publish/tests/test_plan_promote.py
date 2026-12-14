@@ -135,6 +135,18 @@ class HarnessSecretsTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "password"):
             run_cli_publish(self.state, command="plan-promote", candidate="hunter2-secret", password="hunter2-secret")
 
+    def test_fails_on_output_holding_the_mongo_password(self):
+        with self.assertRaisesRegex(AssertionError, "the mongo_password input"):
+            run_cli_publish(
+                self.state, command="plan-promote", candidate="mongo-secret", mongo_password="mongo-secret"
+            )
+
+    def test_fails_on_output_holding_the_mongo_url(self):
+        with self.assertRaisesRegex(AssertionError, "the mongo_url input"):
+            run_cli_publish(
+                self.state, command="plan-promote", candidate="mongo.example.org", mongo_url="mongo.example.org"
+            )
+
     def test_fails_on_output_holding_a_stub_token(self):
         token = self.state.login("sdkrs@sdkman.io", PASSWORD)
         with self.assertRaisesRegex(AssertionError, "token"):
