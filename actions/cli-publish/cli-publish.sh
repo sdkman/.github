@@ -60,6 +60,7 @@ cache_buster() { printf '%s-%s' "$(date +%s%N)" "$RANDOM"; }
 
 # read_state <path> <platform>: echo the status code, leave the body in $BODY
 read_state() {
+  : >"$BODY"
   curl -sS --max-time 60 -o "$BODY" -w '%{http_code}' "$STATE_URL$1?platform=$2&_cb=$(cache_buster)" || :
 }
 
