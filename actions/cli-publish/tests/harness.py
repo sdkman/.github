@@ -1,4 +1,7 @@
-"""Runs cli-publish.sh as the composite action does, against a StubState (spec 08, section 3.5)."""
+"""Runs cli-publish.sh as the composite action does, against a StubState (spec 08, section 3.5).
+
+Also holds the fixtures and refusal assertions the tests share.
+"""
 
 import json
 import os
@@ -11,6 +14,37 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "cli-publish.sh"
 SECRET_INPUTS = ("password", "mongo_password", "mongo_url")
+
+PASSWORD = "stub-password"
+PLATFORMS = {
+    "sdkcli": ["UNIVERSAL"],
+    "sdkrs": ["LINUX_X32", "LINUX_ARM64", "MAC_X64", "MAC_ARM64", "WINDOWS_X64", "LINUX_X64"],
+}
+REFERENCE = {"sdkcli": "UNIVERSAL", "sdkrs": "LINUX_X64"}
+LOGIN = {"sdkcli": "sdkcli@sdkman.io", "sdkrs": "sdkrs@sdkman.io"}
+APPLICATION = {
+    "betaCliVersion": "5.24.0",
+    "stableCliVersion": "5.24.0",
+    "betaNativeCliVersion": "0.8.0",
+    "stableNativeCliVersion": "0.8.0",
+}
+
+
+def row_url(candidate, platform):
+    return f"https://example.org/{candidate}/{platform}.zip"
+
+
+class RefusalAssertions:
+    """Mixed into a TestCase whose `self.state` is a StubState."""
+
+    def assert_refused(self, result, message):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertEqual(result.outputs, {})
+
+    def assert_refused_before_any_request(self, result, message):
+        self.assert_refused(result, message)
+        self.assertEqual(self.state.journal, [])
 
 
 @dataclass

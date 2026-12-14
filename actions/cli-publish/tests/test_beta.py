@@ -5,27 +5,20 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from harness import ThrowawayMongo, run_cli_publish
+from harness import (
+    APPLICATION,
+    LOGIN,
+    PASSWORD,
+    PLATFORMS,
+    RefusalAssertions,
+    ThrowawayMongo,
+    row_url,
+    run_cli_publish,
+)
 from stub_state import StubState
 
-PASSWORD = "stub-password"
-PLATFORMS = {
-    "sdkcli": ["UNIVERSAL"],
-    "sdkrs": ["LINUX_X32", "LINUX_ARM64", "MAC_X64", "MAC_ARM64", "WINDOWS_X64", "LINUX_X64"],
-}
-LOGIN = {"sdkcli": "sdkcli@sdkman.io", "sdkrs": "sdkrs@sdkman.io"}
 VERSION = "0.8.1"
-APPLICATION = {
-    "betaCliVersion": "5.24.0",
-    "stableCliVersion": "5.24.0",
-    "betaNativeCliVersion": "0.8.0",
-    "stableNativeCliVersion": "0.8.0",
-}
 BETA_FIELD = {"sdkcli": "betaCliVersion", "sdkrs": "betaNativeCliVersion"}
-
-
-def row_url(candidate, platform):
-    return f"https://example.org/{candidate}/{platform}.zip"
 
 
 def rows_for(candidate, platforms=None):
@@ -36,7 +29,7 @@ def reference_first(candidate):
     return PLATFORMS[candidate][-1:] + PLATFORMS[candidate][:-1]
 
 
-class BetaTest(unittest.TestCase):
+class BetaTest(RefusalAssertions, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.mongo = ThrowawayMongo().start()
@@ -68,14 +61,6 @@ class BetaTest(unittest.TestCase):
 
     def posts(self, path):
         return [r for r in self.state.journal if r["method"] == "POST" and r["path"] == path]
-
-    def assert_refused(self, result, message):
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn(message, result.stderr)
-
-    def assert_refused_before_any_request(self, result, message):
-        self.assert_refused(result, message)
-        self.assertEqual(self.state.journal, [])
 
     def assert_posted_nothing(self):
         self.assertEqual(self.posts("/versions"), [])

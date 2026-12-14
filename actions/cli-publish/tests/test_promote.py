@@ -1,16 +1,24 @@
 import unittest
 
-from harness import ThrowawayMongo, run_cli_publish
+from harness import (
+    APPLICATION,
+    LOGIN,
+    PASSWORD,
+    PLATFORMS,
+    REFERENCE,
+    RefusalAssertions,
+    ThrowawayMongo,
+    row_url,
+    run_cli_publish,
+)
 from stub_state import StubState
-from test_beta import APPLICATION, LOGIN, PASSWORD, PLATFORMS, row_url
 
 STABLE_FIELD = {"sdkcli": "stableCliVersion", "sdkrs": "stableNativeCliVersion"}
 CURRENT = {"sdkcli": "5.24.0", "sdkrs": "0.8.0"}
 TARGET = {"sdkcli": "5.24.1", "sdkrs": "0.8.1"}
-REFERENCE = {"sdkcli": "UNIVERSAL", "sdkrs": "LINUX_X64"}
 
 
-class PromoteTest(unittest.TestCase):
+class PromoteTest(RefusalAssertions, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.mongo = ThrowawayMongo().start()
@@ -52,14 +60,6 @@ class PromoteTest(unittest.TestCase):
 
     def tagged_platforms(self):
         return [post["body"]["platform"] for post in self.posts("/versions/tags")]
-
-    def assert_refused(self, result, message):
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn(message, result.stderr)
-
-    def assert_refused_before_any_request(self, result, message):
-        self.assert_refused(result, message)
-        self.assertEqual(self.state.journal, [])
 
     def assert_refused_before_login(self, result, message):
         self.assert_refused(result, message)

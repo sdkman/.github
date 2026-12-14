@@ -1,10 +1,9 @@
 import socket
 import unittest
 
-from harness import run_cli_publish
+from harness import PASSWORD, RefusalAssertions, run_cli_publish
 from stub_state import StubState
 
-PASSWORD = "stub-password"
 MALFORMED_VERSIONS = ("5.25.0-rc1", "v5.25.0", "05.1.0")
 LATEST_ROW = "/versions/sdkrs/tags/latest"
 STABLE_ROW = "/versions/sdkrs/tags/stable"
@@ -16,7 +15,7 @@ def unused_local_port():
         return probe.getsockname()[1]
 
 
-class ChecksTest(unittest.TestCase):
+class ChecksTest(RefusalAssertions, unittest.TestCase):
     def setUp(self):
         self.state = StubState(PASSWORD).start()
         self.addCleanup(self.state.stop)
@@ -27,15 +26,6 @@ class ChecksTest(unittest.TestCase):
 
     def plan(self, candidate="sdkrs", **inputs):
         return run_cli_publish(self.state, command="plan-promote", candidate=candidate, **inputs)
-
-    def assert_refused(self, result, message):
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn(message, result.stderr)
-        self.assertEqual(result.outputs, {})
-
-    def assert_refused_before_any_request(self, result, message):
-        self.assert_refused(result, message)
-        self.assertEqual(self.state.journal, [])
 
     def test_a_missing_candidate_is_refused_before_any_request(self):
         self.assert_refused_before_any_request(self.plan(candidate=None), "missing input candidate")
