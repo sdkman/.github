@@ -10,6 +10,7 @@ shopt -s inherit_errexit
 DEFAULT_STATE_URL="https://state.sdkman.io"
 LOCAL_STATE_URL='^http://(localhost|127\.0\.0\.1)(:[0-9]+)?$'
 BARE_VERSION='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+HTTPS_URL='^https://[^[:space:]]+$'
 
 die() { printf 'cli-publish: %s\n' "$*" >&2; exit 1; }
 
@@ -75,14 +76,23 @@ expect() {
   exit 1
 }
 
-# tag_version <tag>: echo the version the tag holds at the reference platform; echo nothing when it is absent
+# write_state <path> <token|-> <json>: POST the JSON, echo the status code, leave the body in $BODY
+write_state() {
+  local path="$1" token="$2" json="$3"
+  local -a args=(-sS --max-time 60 -o "$BODY" -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary @-)
+  [ "$token" = - ] || args+=(-H "Authorization: Bearer $token")
+  : >"$BODY"
+  printf '%s' "$json" | curl "${args[@]}" "$STATE_URL$path" || :
+}
+
+# tag_version <tag> [platform]: echo the version the tag holds at the platform (default: the reference platform); echo nothing when it is absent
 tag_version() {
-  local tag="$1" code version
-  code=$(read_state "/versions/$CANDIDATE/tags/$tag" "$REFERENCE_PLATFORM")
+  local tag="$1" platform="${2:-$REFERENCE_PLATFORM}" code version
+  code=$(read_state "/versions/$CANDIDATE/tags/$tag" "$platform")
   [ "$code" = 404 ] && return 0
-  expect "$code" "read $CANDIDATE tag $tag at $REFERENCE_PLATFORM" 200
+  expect "$code" "read $CANDIDATE tag $tag at $platform" 200
   version=$(jq -r '.version // empty' "$BODY")
-  bare_version "$tag at $REFERENCE_PLATFORM" "$version"
+  bare_version "$tag at $platform" "$version"
   printf '%s' "$version"
 }
 
@@ -136,11 +146,91 @@ plan_promote() {
   printf 'cli-publish: %s target %s, stable %s, kind %s\n' "$CANDIDATE" "$target" "$stable" "$kind"
 }
 
+# is_platform <name>: succeed when the name is one of the candidate's platforms
+is_platform() {
+  local platform
+  for platform in "${PLATFORMS[@]}"; do
+    [ "$platform" = "$1" ] && return 0
+  done
+  return 1
+}
+
+# parse_rows: fill ROW_URLS from CLI_PUBLISH_ROWS, failing unless it names each of the candidate's platforms once with an https URL
+parse_rows() {
+  local line platform url
+  declare -gA ROW_URLS=()
+  while IFS= read -r line; do
+    [[ "$line" == *=* ]] || die "row '$line' is not PLATFORM=URL"
+    platform="${line%%=*}"
+    url="${line#*=}"
+    is_platform "$platform" || die "row platform '$platform' is not one of $CANDIDATE's: ${PLATFORMS[*]}"
+    [ -z "${ROW_URLS[$platform]:-}" ] || die "more than one row for $platform"
+    [[ "$url" =~ $HTTPS_URL ]] || die "row $platform has no https:// URL"
+    ROW_URLS[$platform]="$url"
+  done <<<"$CLI_PUBLISH_ROWS"
+  for platform in "${PLATFORMS[@]}"; do
+    [ -n "${ROW_URLS[$platform]:-}" ] || die "no row for $platform"
+  done
+}
+
+# guard_latest: fail when latest points at a newer version than the one being published, on any platform
+guard_latest() {
+  local platform latest
+  for platform in "${PLATFORMS[@]}"; do
+    latest=$(tag_version latest "$platform")
+    if [ -n "$latest" ] && [ "$(version_order "$latest" "$VERSION")" = newer ]; then
+      die "latest at $platform is $latest, newer than $VERSION"
+    fi
+  done
+}
+
+# login: echo a State token for the candidate's login, once per run; a 429 waits out the minute and tries once more
+login() {
+  local code token body
+  body=$(jq -nc --arg email "$LOGIN_EMAIL" '{email: $email, password: $ENV.CLI_PUBLISH_PASSWORD}')
+  code=$(write_state /login - "$body")
+  if [ "$code" = 429 ]; then
+    printf 'cli-publish: login %s rate limited, waiting %ss\n' "$LOGIN_EMAIL" "${CLI_PUBLISH_LOGIN_WAIT:-61}" >&2
+    sleep "${CLI_PUBLISH_LOGIN_WAIT:-61}"
+    code=$(write_state /login - "$body")
+  fi
+  expect "$code" "login $LOGIN_EMAIL" 200
+  token=$(jq -r '.token // empty' "$BODY")
+  [ -n "$token" ] || die "login $LOGIN_EMAIL returned no token"
+  printf '%s' "$token"
+}
+
+# post_rows <token>: post each row as visible and tagged latest, the reference platform last
+post_rows() {
+  local token="$1" platform json code
+  for platform in "${PLATFORMS[@]}"; do
+    json=$(jq -nc --arg candidate "$CANDIDATE" --arg version "$VERSION" --arg platform "$platform" --arg url "${ROW_URLS[$platform]}" \
+      '{candidate: $candidate, version: $version, platform: $platform, url: $url, visible: true, tags: ["latest"]}')
+    code=$(write_state /versions "$token" "$json")
+    expect "$code" "post $CANDIDATE $VERSION $platform" 204
+    printf 'cli-publish: posted %s %s %s\n' "$CANDIDATE" "$VERSION" "$platform"
+  done
+}
+
+beta() {
+  local token
+  require version rows password
+  VERSION="$CLI_PUBLISH_VERSION"
+  parse_rows
+  guard_latest
+  token=$(login)
+  post_rows "$token"
+}
+
 require command
 case "$CLI_PUBLISH_COMMAND" in
   plan-promote)
     prepare
     plan_promote
     ;;
-  *) die "unknown command '$CLI_PUBLISH_COMMAND' (plan-promote)" ;;
+  beta)
+    prepare
+    beta
+    ;;
+  *) die "unknown command '$CLI_PUBLISH_COMMAND' (plan-promote or beta)" ;;
 esac
