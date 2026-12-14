@@ -249,6 +249,7 @@ class BetaTest(RefusalAssertions, unittest.TestCase):
         self.state.fail("POST", "/login", 1, 200, {})
         self.assert_refused(self.beta(), f"login {LOGIN['sdkrs']} returned no token")
         self.assert_posted_nothing()
+        self.assert_mongo_unchanged()
 
     def test_a_login_429_waits_then_logs_in_once_more(self):
         self.state.fail("POST", "/login", 1, 429)
