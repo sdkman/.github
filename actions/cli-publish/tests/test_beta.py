@@ -192,6 +192,16 @@ class BetaTest(unittest.TestCase):
                 self.state.journal.clear()
                 self.assert_refused_before_any_request(self.beta(candidate, rows=rows), message)
 
+    def test_six_sdkrs_rows_ending_in_a_newline_post_one_row_per_platform(self):
+        result = self.beta("sdkrs", rows=rows_for("sdkrs", reference_first("sdkrs")) + "\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([post["body"]["platform"] for post in self.posts("/versions")], PLATFORMS["sdkrs"])
+
+    def test_a_blank_line_before_the_sdkcli_row_posts_one_row(self):
+        result = self.beta("sdkcli", rows="\n" + rows_for("sdkcli"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([post["body"]["platform"] for post in self.posts("/versions")], ["UNIVERSAL"])
+
     def test_a_url_holding_an_equals_sign_is_posted_whole(self):
         url = "https://example.org/sdkman-cli.zip?token=a=b"
         self.assertEqual(self.beta("sdkcli", rows=f"UNIVERSAL={url}").returncode, 0)
