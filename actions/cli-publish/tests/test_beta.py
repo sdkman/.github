@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from harness import run_cli_publish
+from harness import ThrowawayMongo, run_cli_publish
 from stub_state import StubState
 
 PASSWORD = "stub-password"
@@ -15,6 +15,13 @@ PLATFORMS = {
 }
 LOGIN = {"sdkcli": "sdkcli@sdkman.io", "sdkrs": "sdkrs@sdkman.io"}
 VERSION = "0.8.1"
+APPLICATION = {
+    "betaCliVersion": "5.24.0",
+    "stableCliVersion": "5.24.0",
+    "betaNativeCliVersion": "0.8.0",
+    "stableNativeCliVersion": "0.8.0",
+}
+BETA_FIELD = {"sdkcli": "betaCliVersion", "sdkrs": "betaNativeCliVersion"}
 
 
 def row_url(candidate, platform):
@@ -30,9 +37,15 @@ def reference_first(candidate):
 
 
 class BetaTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mongo = ThrowawayMongo().start()
+        cls.addClassCleanup(cls.mongo.stop)
+
     def setUp(self):
         self.state = StubState(PASSWORD).start()
         self.addCleanup(self.state.stop)
+        self.mongo.reset(APPLICATION)
 
     def seed(self, candidate, version, tags, platforms=None):
         for platform in platforms or PLATFORMS[candidate]:
@@ -45,6 +58,9 @@ class BetaTest(unittest.TestCase):
             "version": VERSION,
             "rows": rows_for(candidate, reference_first(candidate)),
             "password": PASSWORD,
+            "mongo_url": self.mongo.url,
+            "mongo_username": self.mongo.username,
+            "mongo_password": self.mongo.password,
             "login_wait": "0",
         }
         inputs.update(overrides)
@@ -63,6 +79,10 @@ class BetaTest(unittest.TestCase):
 
     def assert_posted_nothing(self):
         self.assertEqual(self.posts("/versions"), [])
+
+    def assert_mongo_unchanged(self):
+        for field, value in APPLICATION.items():
+            self.assertEqual(self.mongo.field(field), value, field)
 
     def test_posts_each_row_visible_and_tagged_latest(self):
         for candidate in ("sdkcli", "sdkrs"):
@@ -163,9 +183,9 @@ class BetaTest(unittest.TestCase):
         self.assertEqual(self.posts("/login"), [])
 
     def test_a_missing_input_is_refused_before_any_request(self):
-        for name in ("version", "rows", "password"):
+        for name in ("version", "rows", "password", "mongo-url", "mongo-username", "mongo-password"):
             with self.subTest(name=name):
-                self.assert_refused_before_any_request(self.beta(**{name: None}), f"missing input {name}")
+                self.assert_refused_before_any_request(self.beta(**{name.replace("-", "_"): None}), f"missing input {name}")
 
     def test_a_malformed_version_is_refused_before_any_request(self):
         for version in ("5.25.0-rc1", "v5.25.0", "05.1.0"):
@@ -266,6 +286,71 @@ class BetaTest(unittest.TestCase):
                     result = self.beta(login_wait=login_wait)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(recorded.read_text().split(), [expected])
+
+    def test_sets_only_the_candidates_beta_field_to_the_version(self):
+        for candidate, version in (("sdkrs", "0.8.1"), ("sdkcli", "5.24.1")):
+            with self.subTest(candidate=candidate):
+                self.mongo.reset(APPLICATION)
+                self.assertEqual(self.beta(candidate, version=version).returncode, 0)
+                for field, value in APPLICATION.items():
+                    expected = version if field == BETA_FIELD[candidate] else value
+                    self.assertEqual(self.mongo.field(field), expected, field)
+
+    def test_a_rerun_with_the_field_already_set_still_matches_the_document(self):
+        self.mongo.reset({**APPLICATION, "betaNativeCliVersion": VERSION})
+        result = self.beta()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.posts("/versions")), 6)
+
+    def test_mongo_is_written_after_the_login_and_before_the_first_row(self):
+        self.state.fail("POST", "/versions", 1, 503)
+        self.assert_refused(self.beta(), "post sdkrs 0.8.1 LINUX_X32 -> HTTP 503")
+        self.assertEqual(self.mongo.field("betaNativeCliVersion"), VERSION)
+        self.state.journal.clear()
+        self.mongo.reset(APPLICATION)
+        self.assert_refused(self.beta(password="wrong-password"), f"login {LOGIN['sdkrs']} -> HTTP 401")
+        self.assert_mongo_unchanged()
+
+    def test_a_newer_latest_leaves_mongo_unchanged(self):
+        self.seed("sdkrs", "0.8.2", ["latest"])
+        self.assert_refused(self.beta(), "newer than 0.8.1")
+        self.assert_mongo_unchanged()
+
+    def test_an_update_matching_no_document_stops_before_any_row(self):
+        self.mongo.reset()
+        result = self.beta()
+        self.assert_refused(result, "mongo write of betaNativeCliVersion matched 0 documents, expected exactly 1")
+        self.assertEqual(len(self.posts("/login")), 1)
+        self.assert_posted_nothing()
+
+    def test_an_update_matching_two_documents_stops_before_any_row(self):
+        self.mongo.reset({}, {})
+        result = self.beta()
+        self.assert_refused(result, "mongo write of betaNativeCliVersion matched 2 documents, expected exactly 1")
+        self.assert_posted_nothing()
+
+    def test_a_wrong_mongo_password_stops_before_any_row(self):
+        result = self.beta(mongo_password="0badc0ffee")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("mongo write of betaNativeCliVersion failed", result.stderr)
+        self.assert_posted_nothing()
+        self.assert_mongo_unchanged()
+
+    def test_a_failed_mongo_write_prints_no_shell_output(self):
+        result = self.beta(mongo_password="0badc0ffee")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Authentication", result.stdout + result.stderr)
+
+    def test_a_shell_exiting_non_zero_fails_even_after_printing_one_match(self):
+        with tempfile.TemporaryDirectory() as fake_bin:
+            docker = Path(fake_bin) / "docker"
+            docker.write_text("#!/bin/sh\necho matched=1\necho shell-noise\nexit 3\n")
+            docker.chmod(docker.stat().st_mode | stat.S_IXUSR)
+            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:{os.environ['PATH']}"}):
+                result = self.beta()
+        self.assert_refused(result, "mongo write of betaNativeCliVersion failed: the shell exited 3")
+        self.assertNotIn("shell-noise", result.stdout + result.stderr)
+        self.assert_posted_nothing()
 
     def test_a_failed_write_prints_neither_the_password_nor_the_token(self):
         self.state.fail("POST", "/versions", 1, 500, "boom")
