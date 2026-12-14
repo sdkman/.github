@@ -160,6 +160,7 @@ parse_rows() {
   local line platform url
   declare -gA ROW_URLS=()
   while IFS= read -r line; do
+    [ -n "$line" ] || continue
     [[ "$line" == *=* ]] || die "row '$line' is not PLATFORM=URL"
     platform="${line%%=*}"
     url="${line#*=}"
