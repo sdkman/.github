@@ -11,3 +11,67 @@ jobs:
       - uses: actions/checkout@v7
       - name: Run the cli-publish tests
         run: python3 -m unittest discover -s actions/cli-publish/tests -v
+
+  smoke:
+    name: "Smoke test"
+    runs-on: ubuntu-latest
+    env:
+      STUB_STATE_PORT: "8099"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start Mongo
+        run: |
+          docker run -d --name smoke-mongo -p 127.0.0.1:27017:27017 mongo:3.2
+          for attempt in $(seq 1 60); do
+            if docker exec smoke-mongo mongo --quiet --eval "db.adminCommand('ping').ok" | grep -qx 1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "mongo did not answer ping" >&2
+          exit 1
+      - name: Create the Mongo user and application document
+        run: |
+          docker exec smoke-mongo mongo sdkman --quiet --eval "
+            db.createUser({user: 'smoke', pwd: 'smoke', roles: ['readWrite']});
+            db.application.insert({betaCliVersion: '0.0.0', stableCliVersion: '0.0.0'});
+          "
+      - name: Start the stub State
+        run: |
+          python3 actions/cli-publish/tests/stub_state.py --port "$STUB_STATE_PORT" --password smoke > stub-state.log 2>&1 &
+          for attempt in $(seq 1 30); do
+            if curl -sS -o /dev/null "http://127.0.0.1:$STUB_STATE_PORT/versions/sdkcli/tags/latest?platform=UNIVERSAL"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat stub-state.log >&2
+          exit 1
+      - name: Publish a beta
+        uses: ./actions/cli-publish
+        with:
+          command: beta
+          candidate: sdkcli
+          version: 9.9.9
+          rows: UNIVERSAL=https://github.com/sdkman/sdkman-cli/releases/download/9.9.9/sdkman-cli-9.9.9.zip
+          password: smoke
+          mongo-url: 127.0.0.1:27017/sdkman
+          mongo-username: smoke
+          mongo-password: smoke
+          state-url: http://127.0.0.1:${{ env.STUB_STATE_PORT }}
+      - name: Plan the promote
+        id: plan
+        uses: ./actions/cli-publish
+        with:
+          command: plan-promote
+          candidate: sdkcli
+          state-url: http://127.0.0.1:${{ env.STUB_STATE_PORT }}
+      - name: Check the plan
+        env:
+          TARGET: ${{ steps.plan.outputs.target }}
+          STABLE: ${{ steps.plan.outputs.stable }}
+          KIND: ${{ steps.plan.outputs.kind }}
+        run: |
+          [ "$TARGET" = 9.9.9 ] || { echo "target is '$TARGET', expected 9.9.9" >&2; exit 1; }
+          [ "$STABLE" = none ] || { echo "stable is '$STABLE', expected none" >&2; exit 1; }
+          [ "$KIND" = forward ] || { echo "kind is '$KIND', expected forward" >&2; exit 1; }
