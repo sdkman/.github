@@ -52,6 +52,13 @@ class PlanPromoteTest(unittest.TestCase):
         self.seed("sdkcli", "5.25.10", ["stable"])
         self.assert_plan(self.plan("sdkcli", version="5.25.9"), "5.25.9", "5.25.10", "rollback")
 
+    def test_a_higher_major_outranks_a_higher_minor_and_patch(self):
+        self.seed("sdkrs", "0.9.9", ["stable"])
+        self.seed("sdkrs", "1.0.0", ["latest"])
+        self.assert_plan(self.plan(), "1.0.0", "0.9.9", "forward")
+        self.seed("sdkrs", "1.0.0", ["stable"])
+        self.assert_plan(self.plan(version="0.9.9"), "0.9.9", "1.0.0", "rollback")
+
     def test_a_given_version_wins_over_latest(self):
         self.seed("sdkrs", "0.8.0", ["stable"])
         self.seed("sdkrs", "0.8.1", [])
