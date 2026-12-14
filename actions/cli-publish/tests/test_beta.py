@@ -233,6 +233,12 @@ class BetaTest(RefusalAssertions, unittest.TestCase):
         self.assertIn("HTTP 000", result.stderr)
         self.assertEqual(len(self.posts("/versions")), 2)
 
+    def test_a_dropped_connection_on_the_first_row_fails_without_printing_the_login_answer(self):
+        self.state.fail("POST", "/versions", 1)
+        result = self.beta()
+        self.assert_refused(result, "post sdkrs 0.8.1 LINUX_X32 -> HTTP 000")
+        self.assertEqual(len(self.posts("/versions")), 1)
+
     def test_a_login_401_writes_nothing(self):
         result = self.beta(password="wrong-password")
         self.assert_refused(result, f"login {LOGIN['sdkrs']} -> HTTP 401")
