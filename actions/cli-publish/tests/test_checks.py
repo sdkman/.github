@@ -1,5 +1,10 @@
+import os
 import socket
+import stat
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from harness import PASSWORD, RefusalAssertions, run_cli_publish
 from stub_state import StubState
@@ -27,6 +32,19 @@ class ChecksTest(RefusalAssertions, unittest.TestCase):
     def plan(self, candidate="sdkrs", **inputs):
         return run_cli_publish(self.state, command="plan-promote", candidate=candidate, **inputs)
 
+    def assert_state_url_refused_before_any_request(self, state_url):
+        with tempfile.TemporaryDirectory() as fake_bin:
+            recorded = Path(fake_bin) / "curl-calls"
+            recorded.touch()
+            curl = Path(fake_bin) / "curl"
+            curl.write_text(f'#!/bin/sh\necho "$*" >>"{recorded}"\nexit 7\n')
+            curl.chmod(curl.stat().st_mode | stat.S_IXUSR)
+            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:{os.environ['PATH']}"}):
+                result = self.plan(state_url=state_url)
+            curl_calls = recorded.read_text().splitlines()
+        self.assert_refused(result, "state-url must be")
+        self.assertEqual(curl_calls, [])
+
     def test_a_missing_command_is_refused_before_any_request(self):
         result = run_cli_publish(self.state, command=None, candidate="sdkrs")
         self.assert_refused_before_any_request(result, "missing input command")
@@ -42,17 +60,16 @@ class ChecksTest(RefusalAssertions, unittest.TestCase):
         self.assert_refused_before_any_request(self.plan(candidate="java"), "unsupported candidate 'java'")
 
     def test_an_https_loopback_state_url_is_refused_before_any_request(self):
-        result = self.plan(state_url=self.state.url.replace("http://", "https://"))
-        self.assert_refused_before_any_request(result, "state-url must be")
+        self.assert_state_url_refused_before_any_request(self.state.url.replace("http://", "https://"))
 
     def test_another_loopback_address_is_refused_before_any_request(self):
         port = self.state.url.rsplit(":", 1)[1]
-        self.assert_refused_before_any_request(self.plan(state_url=f"http://127.0.0.2:{port}"), "state-url must be")
+        self.assert_state_url_refused_before_any_request(f"http://127.0.0.2:{port}")
 
     def test_a_remote_state_url_is_refused_before_any_request(self):
         for state_url in ("http://example.com", "http://127.0.0.1@example.org", "http://localhost.example.org"):
             with self.subTest(state_url=state_url):
-                self.assert_refused_before_any_request(self.plan(state_url=state_url), "state-url must be")
+                self.assert_state_url_refused_before_any_request(state_url)
 
     def test_a_malformed_version_input_is_refused_before_any_request(self):
         self.seed("0.8.1", ["latest"])
