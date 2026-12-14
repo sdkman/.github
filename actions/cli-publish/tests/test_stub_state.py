@@ -1,11 +1,16 @@
 import http.client
 import json
+import select
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from stub_state import StubState
 
 PASSWORD = "stub-password"
+STUB_SCRIPT = Path(__file__).with_name("stub_state.py")
 
 
 class StubStateTest(unittest.TestCase):
@@ -13,19 +18,23 @@ class StubStateTest(unittest.TestCase):
         self.state = StubState(PASSWORD).start()
         self.addCleanup(self.state.stop)
 
-    def call(self, method, path, body=None, token=None):
+    def call_raw(self, method, path, body=None, token=None, netloc=None):
         headers = {}
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
         payload = body if isinstance(body, str) or body is None else json.dumps(body)
-        connection = http.client.HTTPConnection(urlsplit(self.state.url).netloc)
+        connection = http.client.HTTPConnection(netloc or urlsplit(self.state.url).netloc)
         try:
             connection.request(method, path, payload, headers)
             response = connection.getresponse()
             raw = response.read()
         finally:
             connection.close()
-        return response.status, (json.loads(raw) if raw else None)
+        return response.status, raw
+
+    def call(self, method, path, body=None, token=None):
+        status, raw = self.call_raw(method, path, body, token)
+        return status, (json.loads(raw) if raw else None)
 
     def login(self, email="sdkrs@sdkman.io", password=PASSWORD):
         return self.call("POST", "/login", {"email": email, "password": password})
@@ -152,6 +161,119 @@ class StubStateTest(unittest.TestCase):
         stopped.stop()
         with self.assertRaises(ConnectionRefusedError):
             http.client.HTTPConnection(netloc).request("GET", "/versions/sdkrs/0.8.1?platform=LINUX_X64")
+
+    def test_journal_records_method_path_query_and_json_body_of_every_request(self):
+        self.assertEqual(self.state.journal, [])
+        token = self.token()
+        row = {"candidate": "sdkrs", "version": "0.8.1", "platform": "LINUX_X64", "url": "https://x.org/a.zip"}
+        self.call("POST", "/versions", row, token)
+        self.call("GET", "/versions/sdkrs/tags/latest?platform=LINUX_X64&_cb=")
+        self.call("POST", "/versions", "{not json", token)
+        self.call("POST", "/versions", row, "not-issued")
+        self.call("GET", "/candidates")
+        self.assertEqual(
+            self.state.journal,
+            [
+                {
+                    "method": "POST",
+                    "path": "/login",
+                    "query": {},
+                    "body": {"email": "sdkrs@sdkman.io", "password": PASSWORD},
+                },
+                {"method": "POST", "path": "/versions", "query": {}, "body": row},
+                {
+                    "method": "GET",
+                    "path": "/versions/sdkrs/tags/latest",
+                    "query": {"platform": "LINUX_X64", "_cb": ""},
+                    "body": None,
+                },
+                {"method": "POST", "path": "/versions", "query": {}, "body": None},
+                {"method": "POST", "path": "/versions", "query": {}, "body": row},
+                {"method": "GET", "path": "/candidates", "query": {}, "body": None},
+            ],
+        )
+
+    def test_fail_answers_the_nth_request_of_one_method_and_path_with_its_status_and_body(self):
+        token = self.token()
+        self.state.fail("POST", "/versions", 2, 503, {"error": "unavailable"})
+        results = [self.post_row(token, f"0.8.{patch}") for patch in range(3)]
+        self.assertEqual(results, [(204, None), (503, {"error": "unavailable"}), (204, None)])
+        self.assertEqual([self.read_row(f"0.8.{patch}")[0] for patch in range(3)], [200, 404, 200])
+
+    def test_fail_counts_requests_from_the_call_that_registers_it(self):
+        token = self.token()
+        self.post_row(token, "0.8.0")
+        self.post_row(token, "0.8.1")
+        self.state.fail("POST", "/versions", 1, 502)
+        self.state.fail("POST", "/versions", 3, 504)
+        statuses = [self.post_row(token, f"0.8.{patch}")[0] for patch in range(2, 6)]
+        self.assertEqual(statuses, [502, 204, 504, 204])
+
+    def test_fail_body_reaches_the_client_and_other_requests_are_not_counted(self):
+        token = self.token()
+        self.state.fail("POST", "/versions", 1, 500, "boom")
+        self.assertEqual(self.read_row("0.8.0")[0], 404)
+        self.assertEqual(self.post_tag(token, "0.8.0", "latest")[0], 404)
+        row = {"candidate": "sdkrs", "version": "0.8.0", "platform": "LINUX_X64", "url": "https://x.org/a.zip"}
+        self.assertEqual(self.call_raw("POST", "/versions", row, token), (500, b"boom"))
+        self.assertEqual(self.read_row("0.8.0")[0], 404)
+
+    def test_fail_answers_a_login_with_429_once_then_logs_in(self):
+        self.state.fail("POST", "/login", 1, 429, {"error": "slow down"})
+        self.assertEqual(self.login(), (429, {"error": "slow down"}))
+        self.assertEqual(self.state.tokens, set())
+        self.assertEqual(self.login()[0], 200)
+
+    def test_fail_without_a_status_closes_the_connection_without_an_answer(self):
+        token = self.token()
+        self.state.fail("POST", "/versions", 1)
+        with self.assertRaises(http.client.RemoteDisconnected):
+            self.post_row(token, "0.8.0")
+        self.assertEqual(self.read_row("0.8.0")[0], 404)
+        self.assertEqual(self.post_row(token, "0.8.0")[0], 204)
+        self.state.fail("GET", "/versions/sdkrs/0.8.0", 1)
+        with self.assertRaises(http.client.RemoteDisconnected):
+            self.read_row("0.8.0")
+        self.assertEqual(self.read_row("0.8.0")[0], 200)
+        self.assertEqual([entry["method"] for entry in self.state.journal].count("POST"), 3)
+
+    def test_main_serves_a_stub_on_a_loopback_port_until_it_is_stopped(self):
+        process = subprocess.Popen(
+            [sys.executable, str(STUB_SCRIPT), "--password", "from-main"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(process.kill)
+        self.addCleanup(process.stdout.close)
+        ready, _, _ = select.select([process.stdout], [], [], 10)
+        self.assertTrue(ready, "main printed nothing within 10 seconds")
+        netloc = urlsplit(process.stdout.readline().split()[-1]).netloc
+        login = {"email": "sdkrs@sdkman.io", "password": "from-main"}
+        status, raw = self.call_raw("POST", "/login", login, netloc=netloc)
+        self.assertEqual(status, 200)
+        self.assertIn("token", json.loads(raw))
+        self.assertEqual(self.call_raw("POST", "/login", {**login, "password": PASSWORD}, netloc=netloc)[0], 401)
+        process.terminate()
+        self.assertEqual(process.wait(timeout=10), 0)
+        with self.assertRaises(ConnectionRefusedError):
+            self.call_raw("POST", "/login", login, netloc=netloc)
+
+    def test_main_serves_on_the_given_port(self):
+        free = StubState(PASSWORD).start()
+        port = urlsplit(free.url).port
+        free.stop()
+        process = subprocess.Popen(
+            [sys.executable, str(STUB_SCRIPT), "--port", str(port), "--password", "from-main"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(process.kill)
+        self.addCleanup(process.stdout.close)
+        self.assertEqual(process.stdout.readline().strip(), f"listening on http://127.0.0.1:{port}")
+        login = {"email": "sdkcli@sdkman.io", "password": "from-main"}
+        self.assertEqual(self.call_raw("POST", "/login", login, netloc=f"127.0.0.1:{port}")[0], 200)
+        process.terminate()
+        process.wait(timeout=10)
 
 
 if __name__ == "__main__":

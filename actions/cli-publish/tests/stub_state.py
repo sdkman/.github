@@ -1,26 +1,32 @@
 """A stdlib stub of the State routes that cli-publish calls (spec 08, section 3.3)."""
 
+import argparse
 import json
 import secrets
+import signal
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 LOGINS = ("sdkcli@sdkman.io", "sdkrs@sdkman.io")
 ROW_FIELDS = ("candidate", "version", "platform", "url")
 
 
 class StubState:
-    def __init__(self, password):
+    def __init__(self, password, port=0):
         self.password = password
         self.tokens = set()
+        self.journal = []
+        self._port = port
         self._rows = {}
+        self._counts = {}
+        self._faults = {}
         self._lock = threading.Lock()
         self._server = None
         self._thread = None
 
     def start(self):
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self._server = ThreadingHTTPServer(("127.0.0.1", self._port), _Handler)
         self._server.daemon_threads = True
         self._server.stub = self
         self._thread = threading.Thread(
@@ -44,6 +50,17 @@ class StubState:
     def url(self):
         host, port = self._server.server_address
         return f"http://{host}:{port}"
+
+    def fail(self, method, path, nth, status=None, body=None):
+        with self._lock:
+            seen = self._counts.get((method, path), 0)
+            self._faults[(method, path, seen + nth)] = (status, body)
+
+    def record(self, method, path, query, body):
+        with self._lock:
+            self.journal.append({"method": method, "path": path, "query": query, "body": body})
+            count = self._counts[(method, path)] = self._counts.get((method, path), 0) + 1
+            return self._faults.get((method, path, count))
 
     def login(self, email, password):
         if email not in LOGINS or password != self.password:
@@ -99,11 +116,15 @@ def _copy(row):
     return None if row is None else dict(row, tags=list(row["tags"]))
 
 
-def _json_object(raw):
+def _json_value(raw):
     try:
-        payload = json.loads(raw)
+        return json.loads(raw)
     except ValueError:
         return None
+
+
+def _json_object(raw):
+    payload = _json_value(raw)
     return payload if isinstance(payload, dict) else None
 
 
@@ -121,6 +142,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path)
+        fault = self._record(route, b"")
+        if fault:
+            return self._inject(fault)
         parts = route.path.strip("/").split("/")
         is_tag_read = len(parts) == 4 and parts[2] == "tags"
         is_row_read = len(parts) == 3
@@ -137,7 +161,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        path = urlsplit(self.path).path
+        route = urlsplit(self.path)
+        fault = self._record(route, raw)
+        if fault:
+            return self._inject(fault)
+        path = route.path
         routes = {"/login": self._login, "/versions": self._post_version, "/versions/tags": self._post_tag}
         if path not in routes:
             return self._reply(404)
@@ -147,6 +175,15 @@ class _Handler(BaseHTTPRequestHandler):
         if payload is None:
             return self._reply(400)
         routes[path](payload)
+
+    def _record(self, route, raw):
+        query = dict(parse_qsl(route.query, keep_blank_values=True))
+        return self.stub.record(self.command, route.path, query, _json_value(raw))
+
+    def _inject(self, fault):
+        status, body = fault
+        if status is not None:
+            self._reply(status, body)
 
     def _authorised(self):
         scheme, _, token = self.headers.get("Authorization", "").partition(" ")
@@ -179,10 +216,30 @@ class _Handler(BaseHTTPRequestHandler):
         self._reply(204 if found else 404)
 
     def _reply(self, status, body=None):
-        encoded = b"" if body is None else json.dumps(body).encode()
+        if isinstance(body, str):
+            encoded, content_type = body.encode(), "text/plain"
+        else:
+            encoded, content_type = (b"" if body is None else json.dumps(body).encode()), "application/json"
         self.send_response(status)
         if encoded:
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Serve a stub State until it is stopped.")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--password", required=True)
+    args = parser.parse_args(argv)
+    stopped = threading.Event()
+    for stop_signal in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(stop_signal, lambda *_: stopped.set())
+    with StubState(args.password, args.port) as state:
+        print(f"listening on {state.url}", flush=True)
+        stopped.wait()
+
+
+if __name__ == "__main__":
+    main()
