@@ -17,6 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       STUB_STATE_PORT: "8099"
+      STATE_PASSWORD: smoke-state-password
+      MONGO_USERNAME: smoke-mongo-user
+      MONGO_PASSWORD: smoke-mongo-password
     steps:
       - uses: actions/checkout@v7
       - name: Start Mongo
@@ -33,12 +36,12 @@ jobs:
       - name: Create the Mongo user and application document
         run: |
           docker exec smoke-mongo mongo sdkman --quiet --eval "
-            db.createUser({user: 'smoke', pwd: 'smoke', roles: ['readWrite']});
+            db.createUser({user: '$MONGO_USERNAME', pwd: '$MONGO_PASSWORD', roles: ['readWrite']});
             db.application.insert({betaCliVersion: '0.0.0', stableCliVersion: '0.0.0'});
           "
       - name: Start the stub State
         run: |
-          python3 actions/cli-publish/tests/stub_state.py --port "$STUB_STATE_PORT" --password smoke > stub-state.log 2>&1 &
+          python3 actions/cli-publish/tests/stub_state.py --port "$STUB_STATE_PORT" --password "$STATE_PASSWORD" > stub-state.log 2>&1 &
           for attempt in $(seq 1 30); do
             if curl -sS -o /dev/null "http://127.0.0.1:$STUB_STATE_PORT/versions/sdkcli/tags/latest?platform=UNIVERSAL"; then
               exit 0
@@ -54,10 +57,10 @@ jobs:
           candidate: sdkcli
           version: 9.9.9
           rows: UNIVERSAL=https://github.com/sdkman/sdkman-cli/releases/download/9.9.9/sdkman-cli-9.9.9.zip
-          password: smoke
+          password: ${{ env.STATE_PASSWORD }}
           mongo-url: 127.0.0.1:27017/sdkman
-          mongo-username: smoke
-          mongo-password: smoke
+          mongo-username: ${{ env.MONGO_USERNAME }}
+          mongo-password: ${{ env.MONGO_PASSWORD }}
           state-url: http://127.0.0.1:${{ env.STUB_STATE_PORT }}
       - name: Plan the promote
         id: plan
@@ -75,3 +78,29 @@ jobs:
           [ "$TARGET" = 9.9.9 ] || { echo "target is '$TARGET', expected 9.9.9" >&2; exit 1; }
           [ "$STABLE" = none ] || { echo "stable is '$STABLE', expected none" >&2; exit 1; }
           [ "$KIND" = forward ] || { echo "kind is '$KIND', expected forward" >&2; exit 1; }
+      - name: Promote the beta
+        uses: ./actions/cli-publish
+        with:
+          command: promote
+          candidate: sdkcli
+          version: 9.9.9
+          expected-stable: none
+          password: ${{ env.STATE_PASSWORD }}
+          mongo-url: 127.0.0.1:27017/sdkman
+          mongo-username: ${{ env.MONGO_USERNAME }}
+          mongo-password: ${{ env.MONGO_PASSWORD }}
+          state-url: http://127.0.0.1:${{ env.STUB_STATE_PORT }}
+      - name: Plan the promote again
+        id: replan
+        uses: ./actions/cli-publish
+        with:
+          command: plan-promote
+          candidate: sdkcli
+          state-url: http://127.0.0.1:${{ env.STUB_STATE_PORT }}
+      - name: Check the replan
+        env:
+          STABLE: ${{ steps.replan.outputs.stable }}
+          KIND: ${{ steps.replan.outputs.kind }}
+        run: |
+          [ "$STABLE" = 9.9.9 ] || { echo "stable is '$STABLE', expected 9.9.9" >&2; exit 1; }
+          [ "$KIND" = no-op ] || { echo "kind is '$KIND', expected no-op" >&2; exit 1; }
