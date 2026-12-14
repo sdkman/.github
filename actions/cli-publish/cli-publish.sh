@@ -213,13 +213,29 @@ post_rows() {
   done
 }
 
+# mongo_set <field> <version>: set the field on the application document; fail unless the update matches exactly one document
+mongo_set() {
+  local field="$1" version="$2" output matched status=0
+  local script="var result = db.application.updateMany({}, {\$set: {'$field': '$version'}}); print('matched=' + result.matchedCount);"
+  output=$(docker run --rm --network host mongo:3.2 mongo "$CLI_PUBLISH_MONGO_URL" \
+    --username="$CLI_PUBLISH_MONGO_USERNAME" \
+    --password="$CLI_PUBLISH_MONGO_PASSWORD" \
+    --quiet \
+    --eval "$script" 2>&1) || status=$?
+  [ "$status" = 0 ] || die "mongo write of $field failed: the shell exited $status"
+  matched=$(sed -n 's/^matched=\([0-9][0-9]*\)$/\1/p' <<<"$output" | tail -n 1)
+  [ "$matched" = 1 ] || die "mongo write of $field matched ${matched:-no} documents, expected exactly 1"
+  printf 'cli-publish: set %s to %s in mongo\n' "$field" "$version"
+}
+
 beta() {
   local token
-  require version rows password
+  require version rows password mongo-url mongo-username mongo-password
   VERSION="$CLI_PUBLISH_VERSION"
   parse_rows
   guard_latest
   token=$(login)
+  mongo_set "$MONGO_BETA_FIELD" "$VERSION"
   post_rows "$token"
 }
 
