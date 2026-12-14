@@ -4,7 +4,7 @@ import unittest
 from harness import PASSWORD, RefusalAssertions, run_cli_publish
 from stub_state import StubState
 
-MALFORMED_VERSIONS = ("5.25.0-rc1", "v5.25.0", "05.1.0")
+MALFORMED_VERSIONS = ("5.25.0-rc1", "v5.25.0", "05.1.0", "5.08.0", "5.8.01")
 LATEST_ROW = "/versions/sdkrs/tags/latest"
 STABLE_ROW = "/versions/sdkrs/tags/stable"
 
@@ -27,6 +27,14 @@ class ChecksTest(RefusalAssertions, unittest.TestCase):
     def plan(self, candidate="sdkrs", **inputs):
         return run_cli_publish(self.state, command="plan-promote", candidate=candidate, **inputs)
 
+    def test_a_missing_command_is_refused_before_any_request(self):
+        result = run_cli_publish(self.state, command=None, candidate="sdkrs")
+        self.assert_refused_before_any_request(result, "missing input command")
+
+    def test_command_publish_is_refused_before_any_request(self):
+        result = run_cli_publish(self.state, command="publish", candidate="sdkrs")
+        self.assert_refused_before_any_request(result, "unknown command 'publish'")
+
     def test_a_missing_candidate_is_refused_before_any_request(self):
         self.assert_refused_before_any_request(self.plan(candidate=None), "missing input candidate")
 
@@ -42,7 +50,9 @@ class ChecksTest(RefusalAssertions, unittest.TestCase):
         self.assert_refused_before_any_request(self.plan(state_url=f"http://127.0.0.2:{port}"), "state-url must be")
 
     def test_a_remote_state_url_is_refused_before_any_request(self):
-        self.assert_refused_before_any_request(self.plan(state_url="http://example.com"), "state-url must be")
+        for state_url in ("http://example.com", "http://127.0.0.1@example.org", "http://localhost.example.org"):
+            with self.subTest(state_url=state_url):
+                self.assert_refused_before_any_request(self.plan(state_url=state_url), "state-url must be")
 
     def test_a_malformed_version_input_is_refused_before_any_request(self):
         self.seed("0.8.1", ["latest"])
