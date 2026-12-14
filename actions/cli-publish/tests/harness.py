@@ -1,8 +1,11 @@
 """Runs cli-publish.sh as the composite action does, against a StubState (spec 08, section 3.5)."""
 
+import json
 import os
+import secrets
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,3 +65,107 @@ def _refuse_secrets(inputs, state, text):
             raise AssertionError(f"cli-publish output holds the {name} input")
     if state is not None and any(token in text for token in list(state.tokens)):
         raise AssertionError("cli-publish output holds a token the stub State issued")
+
+
+class ThrowawayMongo:
+    """A `mongo:3.2` container with access control on, for the `application` collection."""
+
+    IMAGE = "mongo:3.2"
+    LABEL = "cli-publish-test"
+    DATABASE = "sdkman"
+    USERNAME = "publisher"
+    MONGO_PORT = "27017/tcp"
+
+    def __init__(self):
+        self.username = self.USERNAME
+        self.password = secrets.token_hex(16)
+        self._container = None
+        self._port = None
+
+    @property
+    def url(self):
+        return f"127.0.0.1:{self._port}/{self.DATABASE}"
+
+    def start(self, timeout=60):
+        self._container = _docker(
+            "run", "-d", "--rm", "--label", self.LABEL, "-p", "127.0.0.1::27017",
+            self.IMAGE, "--auth",
+        ).strip()
+        try:
+            self._port = _docker("port", self._container, self.MONGO_PORT).strip().splitlines()[0].rsplit(":", 1)[1]
+            self._wait_for_ping(timeout)
+            self._create_user()
+        except BaseException:
+            self.stop()
+            raise
+        return self
+
+    def stop(self):
+        if self._container is not None:
+            subprocess.run(["docker", "rm", "-f", self._container], capture_output=True, check=False)
+            self._container = None
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *exc_info):
+        self.stop()
+
+    def reset(self, *documents):
+        self._eval(
+            f"db.application.drop(); var documents = {json.dumps(documents)};"
+            " if (documents.length) { db.application.insertMany(documents); }"
+        )
+
+    def field(self, name):
+        output = self._eval(
+            "var documents = db.application.find().toArray();"
+            " if (documents.length !== 1) { throw new Error('expected one application document, found ' + documents.length); }"
+            f" print(JSON.stringify({{value: documents[0][{json.dumps(name)}]}}));"
+        )
+        return json.loads(output.strip().splitlines()[-1]).get("value")
+
+    def _wait_for_ping(self, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            ping = self._exec("--eval", "print(db.adminCommand('ping').ok)", check=False)
+            if ping.returncode == 0 and ping.stdout.strip().endswith("1"):
+                return
+            time.sleep(0.2)
+        raise TimeoutError(f"mongo did not answer a ping within {timeout}s")
+
+    def _create_user(self):
+        bootstrap_password = secrets.token_hex(16)
+        self._exec(
+            "admin", "--eval",
+            f"db.createUser({{user: 'bootstrap', pwd: {json.dumps(bootstrap_password)},"
+            " roles: [{role: 'userAdminAnyDatabase', db: 'admin'}]})",
+        )
+        self._exec(
+            "-u", "bootstrap", "-p", bootstrap_password, "--authenticationDatabase", "admin", self.DATABASE, "--eval",
+            f"db.createUser({{user: {json.dumps(self.username)}, pwd: {json.dumps(self.password)}, roles: ['readWrite']}})",
+        )
+
+    def _eval(self, script):
+        return self._exec(
+            "-u", self.username, "-p", self.password, "--authenticationDatabase", self.DATABASE,
+            self.DATABASE, "--eval", script,
+        ).stdout
+
+    def _exec(self, *mongo_args, check=True):
+        completed = subprocess.run(
+            ["docker", "exec", self._container, "mongo", "--quiet", *mongo_args],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if check and completed.returncode != 0:
+            raise RuntimeError(f"mongo shell exited {completed.returncode}: {completed.stdout}{completed.stderr}")
+        return completed
+
+
+def _docker(*args):
+    completed = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=120)
+    if completed.returncode != 0:
+        raise RuntimeError(f"docker {args[0]} exited {completed.returncode}: {completed.stderr}")
+    return completed.stdout
