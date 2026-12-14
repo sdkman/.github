@@ -264,6 +264,10 @@ class PromoteTest(RefusalAssertions, unittest.TestCase):
         self.state.fail("POST", "/versions/tags", 1, 503)
         self.assert_refused(self.promote(), "tag sdkrs 0.8.1 LINUX_X32 stable -> HTTP 503")
         self.assertEqual(self.mongo.field("stableNativeCliVersion"), "0.8.1")
+        self.state.journal.clear()
+        self.mongo.reset(APPLICATION)
+        self.assert_refused(self.promote(password="wrong-password"), f"login {LOGIN['sdkrs']} -> HTTP 401")
+        self.assert_mongo_unchanged()
 
     def test_an_update_matching_no_document_stops_before_any_tag_write(self):
         self.seed_release()
