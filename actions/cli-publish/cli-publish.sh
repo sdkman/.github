@@ -239,6 +239,41 @@ beta() {
   post_rows "$token"
 }
 
+# guard_stable: fail unless stable at the reference platform is still the expected stable, or still absent when that is none
+guard_stable() {
+  local current
+  current=$(tag_version stable)
+  if [ "$EXPECTED_STABLE" = none ]; then
+    [ -z "$current" ] || die "stable at $REFERENCE_PLATFORM is $current, expected none"
+  else
+    [ "$current" = "$EXPECTED_STABLE" ] || die "stable at $REFERENCE_PLATFORM is ${current:-absent}, expected $EXPECTED_STABLE"
+  fi
+}
+
+# tag_stable <token>: assign stable to the version on each platform, the reference platform last
+tag_stable() {
+  local token="$1" platform json code
+  for platform in "${PLATFORMS[@]}"; do
+    json=$(jq -nc --arg candidate "$CANDIDATE" --arg version "$VERSION" --arg platform "$platform" \
+      '{candidate: $candidate, version: $version, platform: $platform, tag: "stable"}')
+    code=$(write_state /versions/tags "$token" "$json")
+    expect "$code" "tag $CANDIDATE $VERSION $platform stable" 204
+    printf 'cli-publish: tagged %s %s %s stable\n' "$CANDIDATE" "$VERSION" "$platform"
+  done
+}
+
+promote() {
+  local token
+  require version password mongo-url mongo-username mongo-password expected-stable
+  VERSION="$CLI_PUBLISH_VERSION"
+  EXPECTED_STABLE="$CLI_PUBLISH_EXPECTED_STABLE"
+  [ "$EXPECTED_STABLE" = none ] || bare_version expected-stable "$EXPECTED_STABLE"
+  guard_stable
+  token=$(login)
+  mongo_set "$MONGO_STABLE_FIELD" "$VERSION"
+  tag_stable "$token"
+}
+
 require command
 case "$CLI_PUBLISH_COMMAND" in
   plan-promote)
@@ -249,5 +284,9 @@ case "$CLI_PUBLISH_COMMAND" in
     prepare
     beta
     ;;
-  *) die "unknown command '$CLI_PUBLISH_COMMAND' (plan-promote or beta)" ;;
+  promote)
+    prepare
+    promote
+    ;;
+  *) die "unknown command '$CLI_PUBLISH_COMMAND' (plan-promote, beta or promote)" ;;
 esac
