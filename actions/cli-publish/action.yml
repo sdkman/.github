@@ -17,7 +17,7 @@ inputs:
     required: false
     default: ""
   expected-stable:
-    description: For promote, the stable version State must still hold at the reference platform, or none when it must be absent.
+    description: For promote, the stable version State must still hold at the reference platform, or none when it must be absent. A stable already on the version being promoted also passes, so a re-run after a lost answer completes.
     required: false
     default: ""
   password:

@@ -245,10 +245,11 @@ beta() {
   post_rows "$token"
 }
 
-# guard_stable: fail unless stable at the reference platform is still the expected stable, or still absent when that is none
+# guard_stable: fail unless stable at the reference platform is still the expected stable, still absent when that is none, or already the version being promoted (a re-run after a lost answer)
 guard_stable() {
   local current
   current=$(tag_version stable)
+  [ "$current" != "$VERSION" ] || return 0
   if [ "$EXPECTED_STABLE" = none ]; then
     [ -z "$current" ] || die "stable at $REFERENCE_PLATFORM is $current, expected none"
   else
