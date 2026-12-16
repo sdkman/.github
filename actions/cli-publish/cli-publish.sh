@@ -122,16 +122,22 @@ prepare() {
   trap 'rm -f "$BODY"' EXIT
 }
 
+# guard_target <version>: fail unless the version's row exists on every platform of the candidate
+guard_target() {
+  local platform code
+  for platform in "${PLATFORMS[@]}"; do
+    code=$(read_state "/versions/$CANDIDATE/$1" "$platform")
+    expect "$code" "read $CANDIDATE $1 row at $platform" 200
+  done
+}
+
 plan_promote() {
-  local latest stable target kind platform code
+  local latest stable target kind
   latest=$(tag_version latest)
   stable=$(tag_version stable)
   target="${CLI_PUBLISH_VERSION:-$latest}"
   [ -n "$target" ] || die "no version given and $CANDIDATE has no latest at $REFERENCE_PLATFORM"
-  for platform in "${PLATFORMS[@]}"; do
-    code=$(read_state "/versions/$CANDIDATE/$target" "$platform")
-    expect "$code" "read $CANDIDATE $target row at $platform" 200
-  done
+  guard_target "$target"
   if [ -z "$stable" ]; then
     kind=forward
   else
@@ -269,6 +275,7 @@ promote() {
   EXPECTED_STABLE="$CLI_PUBLISH_EXPECTED_STABLE"
   [ "$EXPECTED_STABLE" = none ] || bare_version expected-stable "$EXPECTED_STABLE"
   guard_stable
+  guard_target "$VERSION"
   token=$(login)
   mongo_set "$MONGO_STABLE_FIELD" "$VERSION"
   tag_stable "$token"
