@@ -145,6 +145,20 @@ class PromoteTest(RefusalAssertions, unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.posts("/versions/tags")), 6)
 
+    def test_a_rerun_after_a_lost_answer_completes_the_promote(self):
+        self.seed("sdkrs", CURRENT["sdkrs"], [])
+        self.seed("sdkrs", TARGET["sdkrs"], ["stable", "latest"])
+        result = self.promote(expected_stable=CURRENT["sdkrs"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.posts("/versions/tags")), 6)
+        self.assertEqual(self.mongo.field("stableNativeCliVersion"), TARGET["sdkrs"])
+
+    def test_a_rerun_after_a_lost_answer_with_expected_none_completes(self):
+        self.seed("sdkrs", TARGET["sdkrs"], ["stable"])
+        result = self.promote(expected_stable="none")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.posts("/versions/tags")), 6)
+
     def test_logs_in_once_with_the_candidates_own_login_before_any_write(self):
         for candidate in ("sdkcli", "sdkrs"):
             with self.subTest(candidate=candidate):
