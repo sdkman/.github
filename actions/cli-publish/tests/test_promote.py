@@ -157,12 +157,16 @@ class PromoteTest(RefusalAssertions, unittest.TestCase):
                 first_write = next(i for i, r in enumerate(self.state.journal) if r["method"] == "POST")
                 self.assertEqual(self.state.journal[first_write]["path"], "/login")
 
-    def test_the_guard_reads_stable_at_the_reference_platform_with_a_cache_buster(self):
+    def test_the_guards_read_stable_then_the_target_on_every_platform_with_a_cache_buster(self):
         self.seed_release()
         self.assertEqual(self.promote().returncode, 0)
         reads = [r for r in self.state.journal if r["method"] == "GET"]
-        self.assertEqual([(r["path"], r["query"]["platform"]) for r in reads], [("/versions/sdkrs/tags/stable", "LINUX_X64")])
-        self.assertTrue(reads[0]["query"].get("_cb"), reads)
+        self.assertEqual(
+            [(r["path"], r["query"]["platform"]) for r in reads],
+            [("/versions/sdkrs/tags/stable", "LINUX_X64")] + [("/versions/sdkrs/0.8.1", p) for p in PLATFORMS["sdkrs"]],
+        )
+        for read in reads:
+            self.assertTrue(read["query"].get("_cb"), read)
 
     def test_a_missing_input_is_refused_before_any_request(self):
         for name in ("version", "password", "mongo-url", "mongo-username", "mongo-password", "expected-stable"):
@@ -199,19 +203,24 @@ class PromoteTest(RefusalAssertions, unittest.TestCase):
         self.seed("sdkrs", "0.8.0-rc1", ["stable"])
         self.assert_refused_before_login(self.promote(), "is not a bare X.Y.Z version")
 
-    def test_a_row_missing_on_a_platform_stops_there_and_leaves_the_reference_platform_on_the_old_stable(self):
+    def test_a_target_row_missing_on_one_platform_is_refused_before_login(self):
         self.seed("sdkrs", CURRENT["sdkrs"], ["stable"])
         self.seed("sdkrs", TARGET["sdkrs"], ["latest"], [p for p in PLATFORMS["sdkrs"] if p != "MAC_X64"])
-        result = self.promote()
-        self.assert_refused(result, "tag sdkrs 0.8.1 MAC_X64 stable -> HTTP 404")
-        self.assertEqual(self.tagged_platforms(), ["LINUX_X32", "LINUX_ARM64", "MAC_X64"])
+        self.assert_refused_before_login(self.promote(), "read sdkrs 0.8.1 row at MAC_X64 -> HTTP 404")
+        self.assert_nothing_tagged()
         self.assertEqual(self.state.holder("sdkrs", "stable", "LINUX_X64")["version"], "0.8.0")
 
-    def test_a_missing_target_row_fails_on_the_first_tag_write(self):
+    def test_a_missing_target_is_refused_before_login_and_leaves_mongo_untouched(self):
         self.seed("sdkrs", CURRENT["sdkrs"], ["stable"])
+        self.assert_refused_before_login(self.promote(), "read sdkrs 0.8.1 row at LINUX_X32 -> HTTP 404")
+        self.assert_nothing_tagged()
+
+    def test_a_failed_target_read_is_refused_before_login(self):
+        self.seed_release()
+        self.state.fail("GET", "/versions/sdkrs/0.8.1", 1, 503, "store is unavailable")
         result = self.promote()
-        self.assert_refused(result, "tag sdkrs 0.8.1 LINUX_X32 stable -> HTTP 404")
-        self.assertEqual(len(self.posts("/versions/tags")), 1)
+        self.assert_refused_before_login(result, "read sdkrs 0.8.1 row at LINUX_X32 -> HTTP 503")
+        self.assertIn("store is unavailable", result.stderr)
 
     def test_a_third_tag_write_503_stops_the_run_and_a_rerun_completes_it(self):
         self.seed_release()
